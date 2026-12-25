@@ -4,16 +4,6 @@ import { setTokens, clearTokens, getAccessToken } from '../api/axios'
 
 const AuthContext = createContext(null)
 
-// Access check used across the app (permission keys from the backend's
-// lib/permissions.js). Admins can do everything; others need ANY of the given
-// keys. The server enforces the same rules — this only decides what to show.
-export function canAccess(user, keys) {
-  if (!user) return false
-  if (user.role === 'ADMIN') return true
-  const list = keys.flat()
-  return list.some((k) => (user.permissions || []).includes(k))
-}
-
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(undefined) // undefined = loading, null = unauthenticated
 
@@ -22,13 +12,6 @@ export function AuthProvider({ children }) {
     getMe()
       .then(setUser)
       .catch(() => { clearTokens(); setUser(null) })
-  }, [])
-
-  // Pick up access changes an Admin made while this person is logged in.
-  useEffect(() => {
-    const refresh = () => { if (getAccessToken()) getMe().then(setUser).catch(() => {}) }
-    window.addEventListener('focus', refresh)
-    return () => window.removeEventListener('focus', refresh)
   }, [])
 
   async function login(email, password) {
@@ -54,7 +37,7 @@ export function AuthProvider({ children }) {
   }
 
   return (
-    <AuthContext.Provider value={{ user, login, loginFromTokens, logout, isLoading: user === undefined, can: (...keys) => canAccess(user, keys) }}>
+    <AuthContext.Provider value={{ user, login, loginFromTokens, logout, isLoading: user === undefined }}>
       {children}
     </AuthContext.Provider>
   )

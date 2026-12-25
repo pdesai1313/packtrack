@@ -2,8 +2,7 @@ const express = require('express')
 const bcrypt = require('bcryptjs')
 const { z } = require('zod')
 const { PrismaClient } = require('@prisma/client')
-const { verifyAccessToken, requireRole, requireOrg, forgetUser } = require('../middleware/auth')
-const { GRANTABLE, GRANTABLE_KEYS, ADMIN_ONLY, ROLE_DEFAULTS, effectivePermissions, parseStored } = require('../lib/permissions')
+const { verifyAccessToken, requireRole, requireOrg } = require('../middleware/auth')
 const { audit } = require('../lib/audit')
 
 const router = express.Router()
@@ -16,20 +15,13 @@ const createUserSchema = z.object({
   role:     z.enum(['ADMIN', 'REVIEWER', 'OPERATOR']),
 })
 
-// Each user comes back with their effective permissions and whether they are
-// on their role's defaults (customAccess = false) or a per-user selection.
 router.get('/', verifyAccessToken, requireOrg, requireRole('ADMIN'), async (req, res) => {
   const users = await prisma.user.findMany({
     where:   { orgId: req.user.orgId },
-    select:  { id: true, name: true, email: true, role: true, active: true, createdAt: true, permissions: true },
+    select:  { id: true, name: true, email: true, role: true, active: true, createdAt: true },
     orderBy: { createdAt: 'asc' },
   })
-  res.json(users.map(({ permissions, ...u }) => ({ ...u, permissions: effectivePermissions({ ...u, permissions }), customAccess: parseStored(permissions) != null })))
-})
-
-// The permission catalogue, for the access editor.
-router.get('/permissions', verifyAccessToken, requireOrg, requireRole('ADMIN'), (req, res) => {
-  res.json({ grantable: GRANTABLE, adminOnly: ADMIN_ONLY, roleDefaults: ROLE_DEFAULTS })
+  res.json(users)
 })
 
 router.post('/', verifyAccessToken, requireOrg, requireRole('ADMIN'), async (req, res) => {
@@ -60,21 +52,11 @@ router.put('/:id', verifyAccessToken, requireOrg, requireRole('ADMIN'), async (r
     role:     z.enum(['ADMIN', 'REVIEWER', 'OPERATOR']).optional(),
     active:   z.boolean().optional(),
     password: z.string().min(6).optional(),
-    // Array of grantable keys, or null to go back to the role's defaults.
-    permissions: z.array(z.enum(GRANTABLE_KEYS)).nullable().optional(),
   })
   const result = schema.safeParse(req.body)
   if (!result.success) return res.status(400).json({ error: result.error.flatten() })
 
   const data = { ...result.data }
-  // Never leave the store without an active admin.
-  if ((data.role && data.role !== 'ADMIN') || data.active === false) {
-    if (existing.role === 'ADMIN') {
-      const otherAdmins = await prisma.user.count({ where: { orgId: req.user.orgId, role: 'ADMIN', active: true, id: { not: id } } })
-      if (otherAdmins === 0) return res.status(400).json({ error: 'There must be at least one active admin' })
-    }
-  }
-  if (data.permissions !== undefined) data.permissions = data.permissions === null ? null : JSON.stringify([...new Set(data.permissions)])
   if (data.password) {
     data.passwordHash = await bcrypt.hash(data.password, 10)
     delete data.password
@@ -92,20 +74,8 @@ router.put('/:id', verifyAccessToken, requireOrg, requireRole('ADMIN'), async (r
   if (result.data.active === true)  changes.push('activated')
   if (result.data.name)             changes.push(`name → ${result.data.name}`)
   if (result.data.password)         changes.push('password changed')
-  if (result.data.permissions !== undefined) {
-    const label = (k) => (GRANTABLE.find((p) => p.key === k) || { label: k }).label
-    const was = effectivePermissions(existing)
-    const now = effectivePermissions({ ...existing, ...data })
-    const granted = now.filter((k) => !was.includes(k)).map(label)
-    const removed = was.filter((k) => !now.includes(k)).map(label)
-    if (result.data.permissions === null) changes.push('access reset to role defaults')
-    if (granted.length) changes.push(`granted ${granted.join(', ')}`)
-    if (removed.length) changes.push(`removed ${removed.join(', ')}`)
-  }
-  forgetUser(id) // access changes apply on the user's next request
-  await audit(prisma, req.user.id, req.user.orgId, 'UPDATE', 'USER', id, `Updated user ${user.name}${changes.length ? ': ' + changes.join('; ') : ''}`)
-  const fresh = await prisma.user.findUnique({ where: { id } })
-  res.json({ ...user, permissions: effectivePermissions(fresh), customAccess: parseStored(fresh.permissions) != null })
+  await audit(prisma, req.user.id, req.user.orgId, 'UPDATE', 'USER', id, `Updated user ${user.name}${changes.length ? ': ' + changes.join(', ') : ''}`)
+  res.json(user)
 })
 
 module.exports = router

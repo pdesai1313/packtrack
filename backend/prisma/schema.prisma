@@ -49,15 +49,6 @@ model Organization {
   auditLogs  AuditLog[]
   settings   OrgSettings?
 
-  bookSales       ShiftBookSale[]
-  lotteryWeeks    LotteryWeek[]
-  lotteryGames    LotteryGame[]
-  atmFeeds        AtmFeed[]
-  bankDeposits    BankDeposit[]
-  settledPacks    SettledPack[]
-  settlementWeeks SettlementWeek[]
-  portalPacks     PortalPack[]
-
   @@map("organizations")
 }
 
@@ -71,9 +62,6 @@ model User {
   active        Boolean  @default(true)
   emailVerified Boolean  @default(false) @map("email_verified")
   orgId         Int?     @map("org_id")   // null for SUPER_ADMIN only
-  // Per-user access: JSON array of grantable keys (lib/permissions.js), or
-  // null to use the role's defaults.
-  permissions   String?  @map("permissions")
   createdAt     DateTime @default(now()) @map("created_at")
   updatedAt     DateTime @updatedAt @map("updated_at")
 
@@ -119,18 +107,6 @@ model OrgSettings {
   orgId            Int      @unique @map("org_id")
   toleranceTickets Int      @default(2) @map("tolerance_tickets")
   ticketOrder      String   @default("DESCENDING") @map("ticket_order")  // DESCENDING | ASCENDING — default for new packs
-
-  // Empty-bin dummy barcodes cut from real tickets, registered so they never
-  // count as activated books. JSON: [{ key: "GGGBBBBBBB", label }].
-  // Game-000 dummies are recognised without registering.
-  dummyBooks       String   @default("[]") @map("dummy_books")
-
-  // Mass Lottery (gemr.masslottery.com) portal login for this store.
-  // Password is AES-256-GCM encrypted at rest — see src/lib/crypto.js.
-  lotteryUsername       String    @default("") @map("lottery_username")
-  lotteryPasswordEnc    String    @default("") @map("lottery_password_enc")
-  lotteryToken          String?   @map("lottery_token")
-  lotteryTokenExpiresAt DateTime? @map("lottery_token_expires_at")
   updatedAt        DateTime @updatedAt @map("updated_at")
 
   org Organization @relation(fields: [orgId], references: [id])
@@ -156,7 +132,6 @@ model Pack {
   scannerState ScannerState?
   packStates   PackState[]
   packSales    PackSale[]
-  bookSales    ShiftBookSale[]
 
   @@unique([orgId, packId])  // same barcode can exist across different orgs
   @@map("packs")
@@ -195,7 +170,6 @@ model Shift {
   createdBy  User         @relation("ShiftCreatedBy", fields: [createdById], references: [id])
   packStates PackState[]
   packSales  PackSale[]
-  bookSales  ShiftBookSale[]
 
   @@index([orgId, date])
   @@map("shifts")
@@ -240,49 +214,12 @@ model PackSale {
   overrideReason String?  @map("override_reason")
   committedAt    DateTime @default(now()) @map("committed_at")
 
-  // Labels locked at commit (price, book size, game name) so Reports never
-  // shift when a bin is later changed — only a recommit changes a sale.
-  // Null on older sales until their bin first changes (lib/bookAware.js
-  // freezePackSales); readers fall back to the bin.
-  ticketValue    Float?   @map("ticket_value")
-  packSize       Int?     @map("pack_size")
-  gameName       String?  @map("game_name")
-  // Game sold in this slice (from the scanned barcode). Reports show this
-  // game's name; a game number's name never changes, so resolving it at read
-  // time cannot shift history.
-  gameNumber     String?  @map("game_number")
-
   org   Organization @relation(fields: [orgId], references: [id])
   pack  Pack         @relation(fields: [packId], references: [id])
   shift Shift        @relation(fields: [shiftId], references: [id], onDelete: Cascade)
 
   @@unique([orgId, packId, shiftId])
   @@map("pack_sales")
-}
-
-// A whole book sold over the counter ("Outstanding Sold Book"). It comes from
-// stock, not the slot, so it never touches PackState/PackSale ticket chains.
-// Recorded by game number (typed, or read from a scanned ticket); price and
-// book size are snapshotted. Each row is a per-shift slice added to Instant Sale.
-model ShiftBookSale {
-  id          Int      @id @default(autoincrement())
-  orgId       Int      @map("org_id")
-  shiftId     Int      @map("shift_id")
-  packId      Int?     @map("pack_id")
-  gameNumber  String?  @map("game_number")
-  gameName    String?  @map("game_name")
-  bookNumber  String?  @map("book_number")   // only when a ticket was scanned
-  packSize    Int      @map("pack_size")
-  ticketValue Float    @map("ticket_value")
-  amount      Float
-  createdAt   DateTime @default(now()) @map("created_at")
-
-  org   Organization @relation(fields: [orgId], references: [id])
-  shift Shift        @relation(fields: [shiftId], references: [id], onDelete: Cascade)
-  pack  Pack?        @relation(fields: [packId], references: [id])
-
-  @@index([orgId, shiftId])
-  @@map("shift_book_sales")
 }
 
 // ─── Audit Log ────────────────────────────────────────────────────────────────
@@ -301,145 +238,4 @@ model AuditLog {
 
   @@index([orgId, createdAt])
   @@map("audit_logs")
-}
-
-// ─── Mass Lottery portal data (per org) ───────────────────────────────────────
-
-// One cached week of Mass Lottery invoice data. A closed week never changes,
-// so once pulled it is served from here. `online` and `instant` are JSON
-// because the portal decides which line items exist.
-model LotteryWeek {
-  id         Int      @id @default(autoincrement())
-  orgId      Int      @map("org_id")
-  weekEnding String   @map("week_ending")
-  online     Json
-  instant    Json
-  totalDue   Float    @default(0) @map("total_due")
-  fetchedAt  DateTime @default(now()) @map("fetched_at")
-
-  org Organization @relation(fields: [orgId], references: [id])
-
-  @@unique([orgId, weekEnding])
-  @@map("lottery_weeks")
-}
-
-// Instant games this store's app knows about. Price and book size come from
-// scanned barcodes (or a clerk, once); the name from the lottery portal.
-model LotteryGame {
-  id            Int       @id @default(autoincrement())
-  orgId         Int       @map("org_id")
-  gameNumber    String    @map("game_number")
-  name          String?
-  ticketPrice   Float?    @map("ticket_price")
-  bookSize      Int?      @map("book_size")
-  source        String    @default("barcode")    // barcode | manual | portal
-  nameCheckedAt DateTime? @map("name_checked_at")
-  updatedAt     DateTime  @updatedAt @map("updated_at")
-
-  org Organization @relation(fields: [orgId], references: [id])
-
-  @@unique([orgId, gameNumber])
-  @@map("lottery_games")
-}
-
-// ── Bank deposits (lottery) ───────────────────────────────────────────────────
-// Weeks run Sunday–Saturday; weekStart is the Sunday (YYYY-MM-DD). The lottery
-// deposit = lottery actual cash on hand minus ATM money set aside that week.
-// Amounts are derived live; only the user's actions are stored here.
-
-// Cash set aside from lottery cash to load the ATM. fedDate is set when the
-// ATM is loaded.
-model AtmFeed {
-  id          Int      @id @default(autoincrement())
-  orgId       Int      @map("org_id")
-  weekStart   String   @map("week_start")
-  date        String
-  amount      Float
-  fedDate     String?  @map("fed_date")
-  createdById Int      @map("created_by_id")
-  createdAt   DateTime @default(now()) @map("created_at")
-  updatedAt   DateTime @updatedAt @map("updated_at")
-
-  org Organization @relation(fields: [orgId], references: [id])
-
-  @@index([orgId, weekStart])
-  @@map("atm_feeds")
-}
-
-// "We deposited this week's money". kind is LOTTERY. amountAtMark is the
-// scheduled amount when marked, so later data changes can be shown.
-model BankDeposit {
-  id           Int      @id @default(autoincrement())
-  orgId        Int      @map("org_id")
-  weekStart    String   @map("week_start")
-  kind         String
-  depositedOn  String   @map("deposited_on")
-  amountAtMark Float    @map("amount_at_mark")
-  markedById   Int      @map("marked_by_id")
-  createdAt    DateTime @default(now()) @map("created_at")
-
-  org Organization @relation(fields: [orgId], references: [id])
-
-  @@unique([orgId, weekStart, kind])
-  @@map("bank_deposits")
-}
-
-// Books the Mass Lottery settled (billed in full: pack value − commission),
-// fetched from the portal's settled-packs report. Settling is not selling out.
-// Matched to scanned books by game + book number (barcode digits 1–3, 4–10).
-model SettledPack {
-  id          Int      @id @default(autoincrement())
-  orgId       Int      @map("org_id")
-  gameNumber  String   @map("game_number")
-  packNumber  String   @map("pack_number")
-  weekEnd     String   @map("week_end")
-  settleDate  String   @map("settle_date")
-  gameName    String   @map("game_name")
-  pricePoint  Float    @map("price_point")
-  packValue   Float    @map("pack_value")
-  commission  Float
-  reason      String
-  fetchedAt   DateTime @default(now()) @map("fetched_at")
-
-  org Organization @relation(fields: [orgId], references: [id])
-
-  @@unique([orgId, gameNumber, packNumber])
-  @@index([orgId, weekEnd])
-  @@map("settled_packs")
-}
-
-// Which report weeks have been fetched, including weeks with no settlements.
-model SettlementWeek {
-  id        Int      @id @default(autoincrement())
-  orgId     Int      @map("org_id")
-  weekEnd   String   @map("week_end")
-  count     Int
-  fetchedAt DateTime @map("fetched_at")
-
-  org Organization @relation(fields: [orgId], references: [id])
-
-  @@unique([orgId, weekEnd])
-  @@map("settlement_weeks")
-}
-
-// Books seen in the lottery portal's Inventory Detail (a current-status
-// snapshot), stored so a confirmation survives the book leaving the list.
-model PortalPack {
-  id            Int      @id @default(autoincrement())
-  orgId         Int      @map("org_id")
-  gameNumber    String   @map("game_number")
-  packNumber    String   @map("pack_number")
-  gameName      String   @map("game_name")
-  status        String                           // ISSUED-NOTACTIVE | ACTIVATED | INVOICED | …
-  statusDate    String   @map("status_date")
-  activatedDate String?  @map("activated_date")  // statusDate while ACTIVATED (kept once seen)
-  activated     Boolean  @default(false)         // ever seen ACTIVATED/INVOICED; never goes back
-  firstSeenAt   DateTime @default(now()) @map("first_seen_at")
-  lastSeenAt    DateTime @map("last_seen_at")
-
-  org Organization @relation(fields: [orgId], references: [id])
-
-  @@unique([orgId, gameNumber, packNumber])
-  @@index([orgId, activatedDate])
-  @@map("portal_packs")
 }

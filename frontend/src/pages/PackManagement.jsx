@@ -4,37 +4,10 @@ import { getPacks, createPack, updatePack, deletePack } from '../api/packs'
 import { getSettings } from '../api/settings'
 import StatusPill from '../components/StatusPill'
 
-const shortDate = (d) => new Date(`${d}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-
-// The book in the bin right now, from its last committed scan (server-derived).
-function CurrentBook({ book }) {
-  if (!book) return <span className="text-xs text-gray-300">No scan yet</span>
-  if (book.empty) {
-    return (
-      <div className="leading-tight">
-        <span className="inline-flex px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[11px] font-extrabold">Empty</span>
-        <span className="text-[11px] text-gray-500 ml-1.5">since {shortDate(book.since)}</span>
-        {book.wasGameNumber && <p className="text-[11px] text-gray-400 mt-0.5">was {book.wasName || `Game ${book.wasGameNumber}`}</p>}
-      </div>
-    )
-  }
-  return (
-    <div className="leading-tight">
-      <p className="text-xs font-bold text-gray-900">
-        {book.name || `Game ${book.gameNumber}`}
-        <span className="ml-1.5 px-1.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-extrabold tabular-nums">{book.gameNumber}</span>
-      </p>
-      <p className="text-[11px] text-gray-500 tabular-nums mt-0.5">
-        book {book.bookNumber}{book.ticketPrice ? ` · $${book.ticketPrice} × ${book.bookSize}` : ''} · since {shortDate(book.since)}
-      </p>
-    </div>
-  )
-}
-
 function PackForm({ initial, onSave, onCancel, loading, error, orgDefault }) {
   const [form, setForm] = useState(initial
     ? { ...initial, ticketOrder: initial.ticketOrder || orgDefault || 'DESCENDING' }
-    : { packId: '', packSize: '', ticketValue: '', gameName: '', ticketOrder: orgDefault || 'DESCENDING' }
+    : { packId: '', packSize: '', ticketValue: '', gameName: '', scannerNumber: '', ticketOrder: orgDefault || 'DESCENDING' }
   )
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }))
 
@@ -42,19 +15,19 @@ function PackForm({ initial, onSave, onCancel, loading, error, orgDefault }) {
 
   function handleSubmit(e) {
     e.preventDefault()
-    // Scanner # is retired; never send it.
-    const { packId, gameName, packSize, ticketValue, ticketOrder } = form
-    const data = { packId, gameName, packSize: Number(packSize), ticketValue: Number(ticketValue) }
-    if (!orderLocked) data.ticketOrder = ticketOrder
-    onSave(data)
+    onSave({ ...form, packSize: Number(form.packSize), ticketValue: Number(form.ticketValue) })
   }
 
   return (
     <form onSubmit={handleSubmit} className="space-y-3">
       <div className="grid grid-cols-2 gap-3">
-        <div className="col-span-2">
+        <div>
           <label className="label">Pack ID *</label>
           <input className="input" value={form.packId} onChange={set('packId')} placeholder="PACK-001" required disabled={!!initial} />
+        </div>
+        <div>
+          <label className="label">Scanner # *</label>
+          <input className="input" value={form.scannerNumber} onChange={set('scannerNumber')} placeholder="SCN-01" required />
         </div>
         <div>
           <label className="label">Pack Size *</label>
@@ -65,9 +38,8 @@ function PackForm({ initial, onSave, onCancel, loading, error, orgDefault }) {
           <input className="input" type="number" min="0.01" step="0.01" value={form.ticketValue} onChange={set('ticketValue')} placeholder="2.00" required />
         </div>
         <div className="col-span-2">
-          <label className="label">Bin label</label>
-          <input className="input" value={form.gameName || ''} onChange={set('gameName')} placeholder="$10 Pack" />
-          <p className="text-[11px] text-gray-400 mt-1">The real game in the bin is read from scans automatically; size and price also update when a new book is committed.</p>
+          <label className="label">Game Name</label>
+          <input className="input" value={form.gameName} onChange={set('gameName')} placeholder="Lucky7" />
         </div>
         <div className="col-span-2">
           <label className="label flex items-center gap-2">
@@ -235,7 +207,7 @@ export default function PackManagement() {
           <table className="w-full text-sm">
             <thead className="bg-gray-50 border-b border-gray-100">
               <tr>
-                {['Pack ID', 'Bin label', 'Current book', 'Size', 'Value', 'Order', 'Last Ticket', 'Status', ''].map((h) => (
+                {['Pack ID', 'Game', 'Scanner', 'Size', 'Value', 'Order', 'Last Ticket', 'Status', ''].map((h) => (
                   <th key={h} className="text-left px-4 py-2 text-xs font-medium text-gray-500">{h}</th>
                 ))}
               </tr>
@@ -244,8 +216,8 @@ export default function PackManagement() {
               {packs.map((p) => (
                 <tr key={p.id} className={!p.active ? 'opacity-50' : ''}>
                   <td className="px-4 py-2 font-mono font-medium">{p.packId}</td>
-                  <td className="px-4 py-2 text-gray-500">{p.gameName || '—'}</td>
-                  <td className="px-4 py-2"><CurrentBook book={p.currentBook} /></td>
+                  <td className="px-4 py-2">{p.gameName || '—'}</td>
+                  <td className="px-4 py-2 font-mono text-xs">{p.scannerNumber}</td>
                   <td className="px-4 py-2">{p.packSize}</td>
                   <td className="px-4 py-2">${p.ticketValue.toFixed(2)}</td>
                   <td className="px-4 py-2">

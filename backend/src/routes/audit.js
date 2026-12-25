@@ -1,11 +1,11 @@
 const express = require('express')
 const { PrismaClient } = require('@prisma/client')
-const { verifyAccessToken, requirePermission } = require('../middleware/auth')
+const { verifyAccessToken, requireRole, requireOrg } = require('../middleware/auth')
 
 const router = express.Router()
 const prisma = new PrismaClient()
 
-router.get('/', verifyAccessToken, requirePermission('audit'), async (req, res) => {
+router.get('/', verifyAccessToken, requireOrg, requireRole('ADMIN'), async (req, res) => {
   const { from, to, entity, action } = req.query
 
   const where = { orgId: req.user.orgId }

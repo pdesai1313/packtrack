@@ -1,10 +1,8 @@
 const express = require('express')
 const { z } = require('zod')
 const { PrismaClient } = require('@prisma/client')
-const { verifyAccessToken, requireOrg, requirePermission } = require('../middleware/auth')
+const { verifyAccessToken, requireRole, requireOrg } = require('../middleware/auth')
 const { audit } = require('../lib/audit')
-const { freezePackSales } = require('../lib/bookAware')
-const { currentBooks, gameNames } = require('../lib/currentBook')
 
 const router = express.Router()
 const prisma = new PrismaClient()
@@ -14,8 +12,7 @@ const packSchema = z.object({
   packSize:      z.number().int().positive(),
   ticketValue:   z.number().positive(),
   gameName:      z.string().optional().nullable(),
-  // Optional: books rotate through a bin, so its setup barcode goes stale.
-  scannerNumber: z.string().optional(),
+  scannerNumber: z.string().min(1),
   ticketOrder:   z.enum(['DESCENDING', 'ASCENDING']).optional(),
 })
 
@@ -28,17 +25,10 @@ router.get('/', verifyAccessToken, requireOrg, async (req, res) => {
     },
     orderBy: { packId: 'asc' },
   })
-  // The book in each bin right now, from its last committed scan.
-  const { orgId } = req.user
-  const current = await currentBooks(prisma, orgId, packs.map((p) => p.id))
-  const names = await gameNames(prisma, orgId, [...current.values()].map((c) => c.gameNumber || c.wasGameNumber))
-  res.json(packs.map((p) => {
-    const c = current.get(p.id)
-    return { ...p, currentBook: c ? { ...c, name: c.gameNumber ? names[c.gameNumber] || null : null, wasName: c.wasGameNumber ? names[c.wasGameNumber] || null : null } : null }
-  }))
+  res.json(packs)
 })
 
-router.post('/', verifyAccessToken, requirePermission('packs'), async (req, res) => {
+router.post('/', verifyAccessToken, requireOrg, requireRole('ADMIN'), async (req, res) => {
   const result = packSchema.safeParse(req.body)
   if (!result.success) return res.status(400).json({ error: result.error.flatten() })
 
@@ -56,7 +46,7 @@ router.post('/', verifyAccessToken, requirePermission('packs'), async (req, res)
   }
 
   const pack = await prisma.$transaction(async (tx) => {
-    const created = await tx.pack.create({ data: { scannerNumber: '', ...result.data, ticketOrder, orgId } })
+    const created = await tx.pack.create({ data: { ...result.data, ticketOrder, orgId } })
     await tx.scannerState.create({ data: { packId: created.id, lastCommittedTicket: 0 } })
     return created
   })
@@ -65,7 +55,7 @@ router.post('/', verifyAccessToken, requirePermission('packs'), async (req, res)
   res.status(201).json(pack)
 })
 
-router.put('/:id', verifyAccessToken, requirePermission('packs'), async (req, res) => {
+router.put('/:id', verifyAccessToken, requireOrg, requireRole('ADMIN'), async (req, res) => {
   const id = parseInt(req.params.id, 10)
   if (isNaN(id)) return res.status(400).json({ error: 'Invalid pack ID' })
 
@@ -85,11 +75,6 @@ router.put('/:id', verifyAccessToken, requirePermission('packs'), async (req, re
   }
 
   const pack = await prisma.$transaction(async (tx) => {
-    // Lock past sales' labels before price, size or name change, so Reports
-    // only change when a shift is recommitted.
-    if (['ticketValue', 'packSize', 'gameName'].some((k) => result.data[k] !== undefined && result.data[k] !== existing[k])) {
-      await freezePackSales(tx, existing)
-    }
     const updated = await tx.pack.update({ where: { id }, data: result.data })
 
     // Deactivating: remove from open shifts; if ticketOrder changed, clear start tickets
@@ -132,7 +117,7 @@ router.put('/:id', verifyAccessToken, requirePermission('packs'), async (req, re
   res.json(pack)
 })
 
-router.delete('/:id', verifyAccessToken, requirePermission('packs'), async (req, res) => {
+router.delete('/:id', verifyAccessToken, requireOrg, requireRole('ADMIN'), async (req, res) => {
   const id = parseInt(req.params.id, 10)
   if (isNaN(id)) return res.status(400).json({ error: 'Invalid pack ID' })
 
@@ -142,7 +127,6 @@ router.delete('/:id', verifyAccessToken, requirePermission('packs'), async (req,
   await prisma.$transaction(async (tx) => {
     await tx.packState.deleteMany({ where: { packId: id } })
     await tx.packSale.deleteMany({ where: { packId: id } })
-    await tx.shiftBookSale.deleteMany({ where: { packId: id } })
     await tx.scannerState.deleteMany({ where: { packId: id } })
     await tx.pack.delete({ where: { id } })
   })
