@@ -5,6 +5,7 @@ const FLAGS = {
   WARNING_SMALL_MISMATCH:   'WARNING_SMALL_MISMATCH',
   WARNING_DUPLICATE_SCAN:   'WARNING_DUPLICATE_SCAN',
   WARNING_NEW_BOOK:         'WARNING_NEW_BOOK',
+  WARNING_CHAIN_DRIFT:      'WARNING_CHAIN_DRIFT',
   MISSING_START:            'MISSING_START',
 }
 
@@ -66,14 +67,19 @@ function isWrap(startTicket, endTicket, ticketOrder) {
   return ticketOrder === 'ASCENDING' ? endTicket < startTicket : endTicket > startTicket
 }
 
+// WARNING_DUPLICATE_SCAN is not set here — it depends on the other bins in
+// the shift, so syncDuplicateFlags (lib/bookAware.js) owns it.
+//
+// `book` (lib/bookAware.js): when the scanned book differs from the bin's
+// previous one, units and amount come from the books' own size and price.
 function computeDelta({
   rawInput,
   startTicket,
   packSize,
   ticketValue,
   toleranceTickets,
-  existingEndTickets = [],
   ticketOrder = 'DESCENDING',
+  book = null,
 }) {
   const flags = []
   const { ticketNumber, rawBarcode } = extractTicketNumber(rawInput)
@@ -90,11 +96,11 @@ function computeDelta({
     return { endTicket, computedUnits: null, computedAmount: null, flags, rawBarcode }
   }
 
-  const wrapped = isWrap(startTicket, endTicket, ticketOrder)
+  const wrapped = isWrap(startTicket, endTicket, ticketOrder) || !!book?.newBook
   if (wrapped) flags.push(FLAGS.WARNING_NEW_BOOK)
 
-  const computedUnits  = unitsBetween(startTicket, endTicket, packSize, ticketOrder)
-  const computedAmount = parseFloat((computedUnits * ticketValue).toFixed(2))
+  const computedUnits  = book ? book.units : unitsBetween(startTicket, endTicket, packSize, ticketOrder)
+  const computedAmount = book ? book.amount : parseFloat((computedUnits * ticketValue).toFixed(2))
 
   if (computedUnits < 0)            flags.push(FLAGS.ERROR_NEGATIVE_DELTA)
   if (computedUnits > 2 * packSize) flags.push(FLAGS.ERROR_OVERFLOW)
@@ -106,10 +112,6 @@ function computeDelta({
     if (distance >= 0 && distance <= toleranceTickets && !wrapped) {
       flags.push(FLAGS.WARNING_SMALL_MISMATCH)
     }
-  }
-
-  if (existingEndTickets.includes(endTicket)) {
-    flags.push(FLAGS.WARNING_DUPLICATE_SCAN)
   }
 
   return { endTicket, computedUnits, computedAmount, flags, rawBarcode }
@@ -136,7 +138,17 @@ async function resolveStartTicket({ startSource, manualShiftId, packId, packSize
     const sale = await prisma.packSale.findUnique({
       where: { orgId_packId_shiftId: { orgId, packId, shiftId: manualShiftId } },
     })
-    return sale ? sale.endTicket : null
+    if (sale) return sale.endTicket
+    // The bin wasn't in that shift (added since, or inactive then): use its own
+    // last committed ticket up to that shift's date, else a fresh book — never
+    // blank, since only admins can set a start ticket by hand.
+    const src = await prisma.shift.findFirst({ where: { id: manualShiftId, orgId }, select: { date: true } })
+    const last = await prisma.packSale.findFirst({
+      where: { orgId, packId, shift: { status: 'CLOSED', ...(src ? { date: { lte: src.date } } : {}) } },
+      orderBy: [{ shift: { date: 'desc' } }, { shift: { createdAt: 'desc' } }],
+      select: { endTicket: true },
+    })
+    return last ? last.endTicket : initialTicket(packSize, ticketOrder)
   }
 
   const state = await prisma.scannerState.findUnique({ where: { packId } })

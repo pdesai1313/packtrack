@@ -29,4 +29,39 @@ function requireOrg(req, res, next) {
   next()
 }
 
-module.exports = { verifyAccessToken, requireRole, requireOrg }
+// Permission checks read the user's current access from the database (cached
+// briefly), so changes an Admin makes apply on the next request — no re-login.
+const { PrismaClient } = require('@prisma/client')
+const { effectivePermissions } = require('../lib/permissions')
+const prisma = new PrismaClient()
+const CACHE_MS = 15000
+const cache = new Map() // userId → { at, user }
+
+async function currentUser(id) {
+  const hit = cache.get(id)
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.user
+  const user = await prisma.user.findUnique({ where: { id }, select: { id: true, role: true, active: true, permissions: true, orgId: true } })
+  cache.set(id, { at: Date.now(), user })
+  return user
+}
+function forgetUser(id) { cache.delete(id) }
+
+// requirePermission('a', 'b') — allowed if the user has ANY of the keys.
+// Also requires a store: SUPER_ADMIN (no orgId) is refused like requireOrg.
+function requirePermission(...keys) {
+  const wanted = keys.flat()
+  return async (req, res, next) => {
+    if (!req.user) return res.status(401).json({ error: 'Not authenticated' })
+    if (!req.user.orgId) return res.status(403).json({ error: 'Organization context required' })
+    try {
+      const user = await currentUser(req.user.id)
+      if (!user || !user.active || user.orgId !== req.user.orgId) return res.status(401).json({ error: 'User not found' })
+      const perms = effectivePermissions(user)
+      if (!wanted.some((k) => perms.includes(k))) return res.status(403).json({ error: 'You don’t have access to this. Ask an admin.' })
+      req.perms = perms
+      next()
+    } catch (e) { next(e) }
+  }
+}
+
+module.exports = { verifyAccessToken, requireRole, requireOrg, requirePermission, forgetUser }

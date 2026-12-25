@@ -1,6 +1,7 @@
 const express = require('express')
 const { PrismaClient } = require('@prisma/client')
 const { verifyAccessToken, requireRole } = require('../middleware/auth')
+const { publicSettings } = require('./settings')
 
 const router = express.Router()
 const prisma = new PrismaClient()
@@ -47,7 +48,8 @@ router.get('/orgs/:id', verifyAccessToken, requireRole('SUPER_ADMIN'), async (re
     },
   })
   if (!org) return res.status(404).json({ error: 'Organization not found' })
-  res.json(org)
+  // Never send a store's lottery portal password or session to the client.
+  res.json({ ...org, settings: org.settings ? publicSettings(org.settings) : null })
 })
 
 // PUT /api/admin/orgs/:id  — suspend or activate
