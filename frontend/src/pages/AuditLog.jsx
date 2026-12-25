@@ -31,13 +31,14 @@ const ACTION_STYLE = {
 }
 
 const ENTITY_LABEL = {
-  SHIFT:   'Shift',
-  PACK:    'Pack',
-  GROCERY: 'Grocery',
-  USER:    'User',
+  SHIFT:    'Shift',
+  PACK:     'Pack',
+  DEPOSIT:  'Bank deposit',
+  SETTINGS: 'Settings',
+  USER:     'User',
 }
 
-const ENTITIES = ['SHIFT', 'PACK', 'GROCERY', 'USER']
+const ENTITIES = ['SHIFT', 'PACK', 'DEPOSIT', 'SETTINGS', 'USER']
 const ACTIONS  = ['CREATE', 'UPDATE', 'DELETE', 'COMMIT']
 
 function ActionBadge({ action }) {
@@ -58,7 +59,7 @@ function EntityBadge({ entity }) {
 
 function formatTs(iso) {
   const d = new Date(iso)
-  const date = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+  const date = d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })
   const time = d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
   return { date, time }
 }

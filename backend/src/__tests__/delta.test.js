@@ -30,6 +30,8 @@ const { applyDayDeltas } = require('../routes/reports')
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
+const ORG = 1
+
 function makePrisma() {
   return mockDeep()
 }
@@ -52,40 +54,40 @@ describe('getEffectiveStartTicket', () => {
   test('A: brand-new pack with no prior sales returns initialTicket(packSize)', async () => {
     const prisma = makePrisma()
 
-    prisma.shift.findUnique.mockResolvedValue(shift(1, '2026-05-01', '2026-05-01T08:00:00Z'))
+    prisma.shift.findFirst.mockResolvedValue(shift(1, '2026-05-01', '2026-05-01T08:00:00Z'))
     prisma.shift.findMany.mockResolvedValue([shift(1, '2026-05-01', '2026-05-01T08:00:00Z')])
 
     // No prior PackSale before this date
     prisma.packSale.findFirst.mockResolvedValue(null)
     // Pack has packSize 100
-    prisma.pack.findUnique.mockResolvedValue(pack(99, 100))
+    prisma.pack.findFirst.mockResolvedValue(pack(99, 100))
 
-    const result = await getEffectiveStartTicket(prisma, 1, 99)
+    const result = await getEffectiveStartTicket(prisma, 1, 99, ORG)
     expect(result).toBe(initialTicket(100)) // 99
   })
 
   test('B: first shift of day returns prior day committed PackSale endTicket', async () => {
     const prisma = makePrisma()
 
-    prisma.shift.findUnique.mockResolvedValue(shift(10, '2026-05-07', '2026-05-07T09:00:00Z'))
+    prisma.shift.findFirst.mockResolvedValue(shift(10, '2026-05-07', '2026-05-07T09:00:00Z'))
     // Only one shift on May 7 → myIndex = 0
     prisma.shift.findMany.mockResolvedValue([shift(10, '2026-05-07', '2026-05-07T09:00:00Z')])
     // Prior day had a committed sale ending at ticket 31
     prisma.packSale.findFirst.mockResolvedValue({ endTicket: 31 })
 
-    const result = await getEffectiveStartTicket(prisma, 10, 5)
+    const result = await getEffectiveStartTicket(prisma, 10, 5, ORG)
     expect(result).toBe(31)
   })
 
   test('C: first shift of day with no prior sales falls back to initialTicket', async () => {
     const prisma = makePrisma()
 
-    prisma.shift.findUnique.mockResolvedValue(shift(1, '2026-05-01', '2026-05-01T08:00:00Z'))
+    prisma.shift.findFirst.mockResolvedValue(shift(1, '2026-05-01', '2026-05-01T08:00:00Z'))
     prisma.shift.findMany.mockResolvedValue([shift(1, '2026-05-01', '2026-05-01T08:00:00Z')])
     prisma.packSale.findFirst.mockResolvedValue(null) // brand new pack
-    prisma.pack.findUnique.mockResolvedValue(pack(7, 50))
+    prisma.pack.findFirst.mockResolvedValue(pack(7, 50))
 
-    const result = await getEffectiveStartTicket(prisma, 1, 7)
+    const result = await getEffectiveStartTicket(prisma, 1, 7, ORG)
     expect(result).toBe(initialTicket(50)) // 49
   })
 
@@ -93,7 +95,7 @@ describe('getEffectiveStartTicket', () => {
     const prisma = makePrisma()
     const PACK_ID = 5
 
-    prisma.shift.findUnique.mockResolvedValue(shift(20, '2026-05-07', '2026-05-07T14:00:00Z'))
+    prisma.shift.findFirst.mockResolvedValue(shift(20, '2026-05-07', '2026-05-07T14:00:00Z'))
     // Two shifts on May 7; this is the second (index 1)
     prisma.shift.findMany.mockResolvedValue([
       shift(10, '2026-05-07', '2026-05-07T09:00:00Z'), // first
@@ -102,7 +104,7 @@ describe('getEffectiveStartTicket', () => {
     // First shift has a committed PackSale ending at 48
     prisma.packSale.findUnique.mockResolvedValue(sale(PACK_ID, 10, 48))
 
-    const result = await getEffectiveStartTicket(prisma, 20, PACK_ID)
+    const result = await getEffectiveStartTicket(prisma, 20, PACK_ID, ORG)
     expect(result).toBe(48)
   })
 
@@ -110,7 +112,7 @@ describe('getEffectiveStartTicket', () => {
     const prisma = makePrisma()
     const PACK_ID = 5
 
-    prisma.shift.findUnique.mockResolvedValue(shift(20, '2026-05-07', '2026-05-07T14:00:00Z'))
+    prisma.shift.findFirst.mockResolvedValue(shift(20, '2026-05-07', '2026-05-07T14:00:00Z'))
     prisma.shift.findMany.mockResolvedValue([
       shift(10, '2026-05-07', '2026-05-07T09:00:00Z'),
       shift(20, '2026-05-07', '2026-05-07T14:00:00Z'),
@@ -120,7 +122,7 @@ describe('getEffectiveStartTicket', () => {
     // But has a scanned PackState with endTicket = 55
     prisma.packState.findUnique.mockResolvedValue(state(PACK_ID, 10, 55))
 
-    const result = await getEffectiveStartTicket(prisma, 20, PACK_ID)
+    const result = await getEffectiveStartTicket(prisma, 20, PACK_ID, ORG)
     expect(result).toBe(55)
   })
 
@@ -134,7 +136,7 @@ describe('getEffectiveStartTicket', () => {
     const PACK_ID = 9
 
     // Foram's Shift is shift 23, date May 7
-    prisma.shift.findUnique.mockResolvedValue(shift(23, '2026-05-07', '2026-05-07T14:56:00Z'))
+    prisma.shift.findFirst.mockResolvedValue(shift(23, '2026-05-07', '2026-05-07T14:56:00Z'))
     // Two shifts on May 7 ordered by createdAt
     prisma.shift.findMany.mockResolvedValue([
       shift(23, '2026-05-07', '2026-05-07T14:56:00Z'), // myIndex = 0
@@ -143,7 +145,7 @@ describe('getEffectiveStartTicket', () => {
     // Prior day (May 6) last committed PackSale ended at 4
     prisma.packSale.findFirst.mockResolvedValue({ endTicket: 4 })
 
-    const result = await getEffectiveStartTicket(prisma, 23, PACK_ID)
+    const result = await getEffectiveStartTicket(prisma, 23, PACK_ID, ORG)
     // Must be 4 (May 6 endTicket), NOT the stale scanner state value (49)
     expect(result).toBe(4)
     // Confirm it queried prior-day PackSales, NOT scanner state
@@ -155,12 +157,12 @@ describe('getEffectiveStartTicket', () => {
     // but scanner state used to return initialTicket(packSize) because 0 was treated as "empty".
     const prisma = makePrisma()
 
-    prisma.shift.findUnique.mockResolvedValue(shift(27, '2026-05-09', '2026-05-09T16:00:00Z'))
+    prisma.shift.findFirst.mockResolvedValue(shift(27, '2026-05-09', '2026-05-09T16:00:00Z'))
     prisma.shift.findMany.mockResolvedValue([shift(27, '2026-05-09', '2026-05-09T16:00:00Z')])
     // Prior day's last PackSale ended at ticket 0
     prisma.packSale.findFirst.mockResolvedValue({ endTicket: 0 })
 
-    const result = await getEffectiveStartTicket(prisma, 27, 20)
+    const result = await getEffectiveStartTicket(prisma, 27, 20, ORG)
     expect(result).toBe(0) // must be 0, NOT initialTicket(100) = 99
   })
 })
