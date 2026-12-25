@@ -1,15 +1,15 @@
 import { Link, useNavigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 
+// show: undefined = everyone; 'admin' = Admin only; otherwise permission key(s).
 const NAV = [
-  { label: 'Dashboard',     to: '/dashboard', roles: ['ADMIN', 'REVIEWER', 'OPERATOR'] },
-  { label: 'Shifts',        to: '/shifts',    roles: ['ADMIN', 'REVIEWER', 'OPERATOR'] },
-  { label: 'Daily Summary', to: '/daily',     roles: ['ADMIN', 'REVIEWER', 'OPERATOR'] },
-  { label: 'Packs',         to: '/packs',     roles: ['ADMIN'] },
-  { label: 'Users',         to: '/users',     roles: ['ADMIN'] },
-  { label: 'Reports',       to: '/reports',   roles: ['ADMIN', 'REVIEWER'] },
-  { label: 'Audit',         to: '/audit',     roles: ['ADMIN'] },
-  { label: 'Settings',      to: '/settings',  roles: ['ADMIN'] },
+  { label: 'Dashboard',  to: '/dashboard' },
+  { label: 'Shifts',     to: '/shifts',     show: 'shifts' },
+  { label: 'Packs',      to: '/packs',      show: 'packs' },
+  { label: 'Reports',    to: '/reports',    show: ['reports.sales', 'reports.activated', 'reports.settlement', 'reports.deposits'] },
+  { label: 'Commission', to: '/lottery',    show: 'commission' },
+  { label: 'Audit',      to: '/audit',      show: 'audit' },
+  { label: 'Settings',   to: '/settings',   show: 'admin' },
 ]
 
 const ROLE_COLORS = {
@@ -20,7 +20,8 @@ const ROLE_COLORS = {
 }
 
 export default function Layout({ children }) {
-  const { user, logout } = useAuth()
+  const { user, logout, can } = useAuth()
+  const visible = (n) => !n.show || (n.show === 'admin' ? user?.role === 'ADMIN' : can(n.show))
   const navigate  = useNavigate()
   const location  = useLocation()
 
@@ -31,13 +32,13 @@ export default function Layout({ children }) {
 
   return (
     <div className="min-h-screen flex flex-col">
-      <header className="bg-white border-b border-gray-200 sticky top-0 z-10">
+      <header className="bg-white border-b border-gray-200 sticky top-0 z-10 print:hidden">
         <div className="w-full px-6 h-14 flex items-center justify-between">
           <Link to="/shifts" className="font-bold text-blue-600 text-base tracking-tight">
             PackTrack
           </Link>
           <nav className="hidden sm:flex items-center gap-1">
-            {NAV.filter((n) => n.roles.includes(user?.role)).map((n) => (
+            {NAV.filter(visible).map((n) => (
               <Link
                 key={n.to}
                 to={n.to}
@@ -60,7 +61,7 @@ export default function Layout({ children }) {
 
         {/* Mobile nav */}
         <div className="sm:hidden flex overflow-x-auto gap-1 px-4 pb-2">
-          {NAV.filter((n) => n.roles.includes(user?.role)).map((n) => (
+          {NAV.filter(visible).map((n) => (
             <Link
               key={n.to}
               to={n.to}
@@ -76,7 +77,7 @@ export default function Layout({ children }) {
         </div>
       </header>
 
-      <main className="flex-1 w-full px-6 py-6">{children}</main>
+      <main className="flex-1 w-full px-6 py-6 print:p-0">{children}</main>
     </div>
   )
 }
