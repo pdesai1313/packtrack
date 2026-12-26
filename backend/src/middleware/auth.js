@@ -23,12 +23,6 @@ function requireRole(...roles) {
   }
 }
 
-// Ensures the user belongs to an org — blocks SUPER_ADMIN from org-scoped routes
-function requireOrg(req, res, next) {
-  if (!req.user?.orgId) return res.status(403).json({ error: 'Organization context required' })
-  next()
-}
-
 // Permission checks read the user's current access from the database (cached
 // briefly), so changes an Admin makes apply on the next request — no re-login.
 const { PrismaClient } = require('@prisma/client')
@@ -36,6 +30,31 @@ const { effectivePermissions } = require('../lib/permissions')
 const prisma = new PrismaClient()
 const CACHE_MS = 15000
 const cache = new Map() // userId → { at, user }
+const orgCache = new Map() // orgId → { at, active }
+
+const SUSPENDED = { error: 'This store’s account is suspended. Contact PackTrack support.', code: 'ORG_SUSPENDED' }
+
+// Whether a store may use the app. A suspended store is locked out within
+// CACHE_MS of the super admin suspending it.
+async function orgActive(orgId) {
+  const hit = orgCache.get(orgId)
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.active
+  const org = await prisma.organization.findUnique({ where: { id: orgId }, select: { status: true } })
+  const active = !!org && org.status === 'ACTIVE'
+  orgCache.set(orgId, { at: Date.now(), active })
+  return active
+}
+function forgetOrg(id) { orgCache.delete(id) }
+
+// Ensures the user belongs to an active org — blocks SUPER_ADMIN from
+// org-scoped routes, and everyone in a suspended store.
+async function requireOrg(req, res, next) {
+  if (!req.user?.orgId) return res.status(403).json({ error: 'Organization context required' })
+  try {
+    if (!(await orgActive(req.user.orgId))) return res.status(403).json(SUSPENDED)
+    next()
+  } catch (e) { next(e) }
+}
 
 async function currentUser(id) {
   const hit = cache.get(id)
@@ -54,6 +73,7 @@ function requirePermission(...keys) {
     if (!req.user) return res.status(401).json({ error: 'Not authenticated' })
     if (!req.user.orgId) return res.status(403).json({ error: 'Organization context required' })
     try {
+      if (!(await orgActive(req.user.orgId))) return res.status(403).json(SUSPENDED)
       const user = await currentUser(req.user.id)
       if (!user || !user.active || user.orgId !== req.user.orgId) return res.status(401).json({ error: 'User not found' })
       const perms = effectivePermissions(user)
@@ -64,4 +84,4 @@ function requirePermission(...keys) {
   }
 }
 
-module.exports = { verifyAccessToken, requireRole, requireOrg, requirePermission, forgetUser }
+module.exports = { verifyAccessToken, requireRole, requireOrg, requirePermission, forgetUser, forgetOrg, orgActive, SUSPENDED }

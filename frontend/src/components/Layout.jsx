@@ -1,5 +1,5 @@
 import { Link, useNavigate, useLocation } from 'react-router-dom'
-import { useAuth } from '../context/AuthContext'
+import { useAuth, homePath } from '../context/AuthContext'
 
 // show: undefined = everyone; 'admin' = Admin only; otherwise permission key(s).
 const NAV = [
@@ -12,6 +12,11 @@ const NAV = [
   { label: 'Settings',   to: '/settings',   show: 'admin' },
 ]
 
+// The super admin manages stores and logins; they have no store of their own.
+const SUPER_NAV = [
+  { label: 'Stores', to: '/admin' },
+]
+
 const ROLE_COLORS = {
   ADMIN:       'badge-red',
   REVIEWER:    'badge-blue',
@@ -21,7 +26,9 @@ const ROLE_COLORS = {
 
 export default function Layout({ children }) {
   const { user, logout, can } = useAuth()
-  const visible = (n) => !n.show || (n.show === 'admin' ? user?.role === 'ADMIN' : can(n.show))
+  const nav = user?.role === 'SUPER_ADMIN'
+    ? SUPER_NAV
+    : NAV.filter((n) => !n.show || (n.show === 'admin' ? user?.role === 'ADMIN' : can(n.show)))
   const navigate  = useNavigate()
   const location  = useLocation()
 
@@ -34,11 +41,11 @@ export default function Layout({ children }) {
     <div className="min-h-screen flex flex-col">
       <header className="bg-white border-b border-gray-200 sticky top-0 z-10 print:hidden">
         <div className="w-full px-6 h-14 flex items-center justify-between">
-          <Link to="/shifts" className="font-bold text-blue-600 text-base tracking-tight">
+          <Link to={homePath(user)} className="font-bold text-blue-600 text-base tracking-tight">
             PackTrack
           </Link>
           <nav className="hidden sm:flex items-center gap-1">
-            {NAV.filter(visible).map((n) => (
+            {nav.map((n) => (
               <Link
                 key={n.to}
                 to={n.to}
@@ -61,7 +68,7 @@ export default function Layout({ children }) {
 
         {/* Mobile nav */}
         <div className="sm:hidden flex overflow-x-auto gap-1 px-4 pb-2">
-          {NAV.filter(visible).map((n) => (
+          {nav.map((n) => (
             <Link
               key={n.to}
               to={n.to}

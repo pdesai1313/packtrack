@@ -1,8 +1,10 @@
 import { Navigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 
-// perm: a permission key or list (any of them grants access); admin: Admin only.
-export default function ProtectedRoute({ children, perm, admin = false }) {
+// perm: a permission key or list (any of them grants access); admin: Admin only;
+// superAdmin: the PackTrack super admin only. The super admin has no store, so
+// store pages send them to the store list instead.
+export default function ProtectedRoute({ children, perm, admin = false, superAdmin = false }) {
   const { user, isLoading, can } = useAuth()
 
   if (isLoading) {
@@ -10,6 +12,10 @@ export default function ProtectedRoute({ children, perm, admin = false }) {
   }
 
   if (!user) return <Navigate to="/login" replace />
+
+  const isSuper = user.role === 'SUPER_ADMIN'
+  if (isSuper && !superAdmin) return <Navigate to="/admin" replace />
+  if (superAdmin && !isSuper) return <Navigate to="/" replace />
 
   const allowed = admin ? user.role === 'ADMIN' : perm ? can(perm) : true
   if (!allowed) {

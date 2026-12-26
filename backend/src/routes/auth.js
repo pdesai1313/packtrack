@@ -3,7 +3,7 @@ const bcrypt   = require('bcryptjs')
 const jwt      = require('jsonwebtoken')
 const crypto   = require('crypto')
 const { PrismaClient } = require('@prisma/client')
-const { verifyAccessToken } = require('../middleware/auth')
+const { verifyAccessToken, orgActive, SUSPENDED } = require('../middleware/auth')
 const { sendEmail } = require('../lib/email')
 const { effectivePermissions } = require('../lib/permissions')
 
@@ -27,154 +27,12 @@ function hoursFromNow(h) {
   return new Date(Date.now() + h * 60 * 60 * 1000)
 }
 
-function toSlug(str) {
-  return str
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, '')
-    .trim()
-    .replace(/\s+/g, '-')
-    .replace(/-+/g, '-')
-    .slice(0, 50) || 'org'
-}
-
-async function uniqueSlug(base) {
-  const slug = toSlug(base)
-  if (!(await prisma.organization.findUnique({ where: { slug } }))) return slug
-  for (let i = 2; i <= 99; i++) {
-    const candidate = `${slug}-${i}`
-    if (!(await prisma.organization.findUnique({ where: { slug: candidate } }))) return candidate
-  }
-  return `${slug}-${crypto.randomBytes(3).toString('hex')}`
-}
-
-// ── POST /api/auth/signup ─────────────────────────────────────────────────────
-// Nothing is written to users/orgs until email is verified.
-router.post('/signup', async (req, res) => {
-  const { orgName, name, email, password } = req.body || {}
-
-  if (!orgName?.trim() || !name?.trim() || !email?.trim() || !password)
-    return res.status(400).json({ error: 'All fields are required' })
-  if (password.length < 8)
-    return res.status(400).json({ error: 'Password must be at least 8 characters' })
-
-  const normalizedEmail = email.toLowerCase().trim()
-
-  // Block if already a verified user
-  const existingUser = await prisma.user.findUnique({ where: { email: normalizedEmail } })
-  if (existingUser) return res.status(409).json({ error: 'Email already registered' })
-
-  // Replace any previous pending signup for this email
-  await prisma.pendingSignup.deleteMany({ where: { email: normalizedEmail } })
-
-  const passwordHash = await bcrypt.hash(password, 10)
-  const token        = makeToken()
-  const expiresAt    = hoursFromNow(24)
-
-  await prisma.pendingSignup.create({
-    data: { token, orgName: orgName.trim(), name: name.trim(), email: normalizedEmail, passwordHash, expiresAt },
-  })
-
-  const verifyUrl = `${process.env.APP_URL}/verify-email?token=${token}`
-  const emailHtml = `
-    <div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px">
-      <h2 style="margin-bottom:8px">Welcome to PackTrack!</h2>
-      <p>Hi ${name.trim()}, please verify your email address to activate your account.</p>
-      <a href="${verifyUrl}" style="display:inline-block;margin:16px 0;padding:12px 24px;background:#2563eb;color:#fff;border-radius:6px;text-decoration:none;font-weight:600">
-        Verify Email
-      </a>
-      <p style="color:#6b7280;font-size:13px">Or paste this link in your browser:<br>${verifyUrl}</p>
-      <p style="color:#6b7280;font-size:13px">This link expires in 24 hours.</p>
-    </div>
-  `
-
-  // Send email in background — don't block the response
-  sendEmail({ to: normalizedEmail, subject: 'Verify your PackTrack account', html: emailHtml })
-    .catch((e) => console.error('Signup email failed:', e.message))
-
-  res.status(201).json({ message: 'Check your email to verify your address.' })
-})
-
-// ── POST /api/auth/verify-email ───────────────────────────────────────────────
-// Reads the pending signup, creates org + user, then deletes the pending record.
-router.post('/verify-email', async (req, res) => {
-  const { token } = req.body || {}
-  if (!token) return res.status(400).json({ error: 'Token required' })
-
-  const pending = await prisma.pendingSignup.findUnique({ where: { token } })
-  if (!pending) return res.status(400).json({ error: 'Invalid or expired link' })
-
-  if (pending.expiresAt < new Date()) {
-    await prisma.pendingSignup.delete({ where: { token } })
-    return res.status(400).json({ error: 'Verification link expired. Sign up again.', code: 'TOKEN_EXPIRED' })
-  }
-
-  // Double-check email not taken (race condition guard)
-  const taken = await prisma.user.findUnique({ where: { email: pending.email } })
-  if (taken) {
-    await prisma.pendingSignup.delete({ where: { token } })
-    return res.status(409).json({ error: 'Email already registered' })
-  }
-
-  const slug = await uniqueSlug(pending.orgName)
-
-  const user = await prisma.$transaction(async (tx) => {
-    const org = await tx.organization.create({ data: { name: pending.orgName, slug } })
-    await tx.orgSettings.create({ data: { orgId: org.id } })
-    const newUser = await tx.user.create({
-      data: {
-        name:          pending.name,
-        email:         pending.email,
-        passwordHash:  pending.passwordHash,
-        role:          'ADMIN',
-        orgId:         org.id,
-        emailVerified: true,
-      },
-    })
-    await tx.pendingSignup.delete({ where: { token } })
-    return newUser
-  })
-
-  const { accessToken, refreshToken } = issueTokens(user)
-  res.json({
-    user: { id: user.id, name: user.name, email: user.email, role: user.role, orgId: user.orgId, permissions: effectivePermissions(user) },
-    accessToken,
-    refreshToken,
-  })
-})
-
-// ── POST /api/auth/resend-verification ───────────────────────────────────────
-router.post('/resend-verification', async (req, res) => {
-  const { email } = req.body || {}
-  if (!email) return res.status(400).json({ error: 'Email required' })
-
-  const normalizedEmail = email.toLowerCase().trim()
-  const SAFE = { message: 'If that email exists, a new verification link was sent' }
-
-  const pending = await prisma.pendingSignup.findUnique({ where: { email: normalizedEmail } })
-  if (!pending) return res.json(SAFE)
-
-  const token     = makeToken()
-  const expiresAt = hoursFromNow(24)
-  await prisma.pendingSignup.update({ where: { email: normalizedEmail }, data: { token, expiresAt } })
-
-  const verifyUrl = `${process.env.APP_URL}/verify-email?token=${token}`
-  sendEmail({
-    to:      normalizedEmail,
-    subject: 'Verify your PackTrack account',
-    html: `
-      <div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px">
-        <p>Hi ${pending.name},</p>
-        <p>Click below to verify your email address.</p>
-        <a href="${verifyUrl}" style="display:inline-block;margin:16px 0;padding:12px 24px;background:#2563eb;color:#fff;border-radius:6px;text-decoration:none;font-weight:600">
-          Verify Email
-        </a>
-        <p style="color:#6b7280;font-size:13px">This link expires in 24 hours.</p>
-      </div>
-    `,
-  }).catch((e) => console.error('Resend verification email failed:', e.message))
-
-  res.json(SAFE)
-})
+// Public sign-up is closed: the super admin creates stores and their logins
+// (routes/admin.js). Old sign-up and verification links get a clear answer.
+const SIGNUP_CLOSED = { error: 'Sign-up is closed. Contact PackTrack to get an account for your store.', code: 'SIGNUP_CLOSED' }
+router.post('/signup',              (req, res) => res.status(410).json(SIGNUP_CLOSED))
+router.post('/verify-email',        (req, res) => res.status(410).json(SIGNUP_CLOSED))
+router.post('/resend-verification', (req, res) => res.status(410).json(SIGNUP_CLOSED))
 
 // ── POST /api/auth/login ──────────────────────────────────────────────────────
 router.post('/login', async (req, res) => {
@@ -190,6 +48,7 @@ router.post('/login', async (req, res) => {
   if (!user.emailVerified) {
     return res.status(403).json({ error: 'Please verify your email before logging in.', code: 'EMAIL_NOT_VERIFIED' })
   }
+  if (user.orgId && !(await orgActive(user.orgId))) return res.status(403).json(SUSPENDED)
 
   const { accessToken, refreshToken } = issueTokens(user)
   res.json({
@@ -207,6 +66,7 @@ router.post('/refresh', async (req, res) => {
     const { id } = jwt.verify(token, process.env.JWT_REFRESH_SECRET)
     const user = await prisma.user.findUnique({ where: { id } })
     if (!user || !user.active) return res.status(401).json({ error: 'User not found' })
+    if (user.orgId && !(await orgActive(user.orgId))) return res.status(403).json(SUSPENDED)
     const { accessToken, refreshToken } = issueTokens(user)
     res.json({ accessToken, refreshToken })
   } catch {
@@ -275,6 +135,7 @@ router.post('/logout', (req, res) => res.json({ ok: true }))
 router.get('/me', verifyAccessToken, async (req, res) => {
   const user = await prisma.user.findUnique({ where: { id: req.user.id } })
   if (!user || !user.active) return res.status(401).json({ error: 'User not found' })
+  if (user.orgId && !(await orgActive(user.orgId))) return res.status(403).json(SUSPENDED)
   res.json({ id: user.id, name: user.name, email: user.email, role: user.role, orgId: user.orgId, permissions: effectivePermissions(user) })
 })
 

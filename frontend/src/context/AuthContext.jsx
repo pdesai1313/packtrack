@@ -14,6 +14,12 @@ export function canAccess(user, keys) {
   return list.some((k) => (user.permissions || []).includes(k))
 }
 
+// Where a user lands after signing in: the super admin manages stores; store
+// users go to their shifts.
+export function homePath(user) {
+  return user?.role === 'SUPER_ADMIN' ? '/admin' : '/shifts'
+}
+
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(undefined) // undefined = loading, null = unauthenticated
 
@@ -38,13 +44,6 @@ export function AuthProvider({ children }) {
     return data.user
   }
 
-  // Used after email verification — tokens already issued by the API
-  function loginFromTokens(data) {
-    setTokens(data.accessToken, data.refreshToken)
-    setUser(data.user)
-    return data.user
-  }
-
   function logout() {
     // Clear local session immediately — don't wait for server
     clearTokens()
@@ -54,7 +53,7 @@ export function AuthProvider({ children }) {
   }
 
   return (
-    <AuthContext.Provider value={{ user, login, loginFromTokens, logout, isLoading: user === undefined, can: (...keys) => canAccess(user, keys) }}>
+    <AuthContext.Provider value={{ user, login, logout, isLoading: user === undefined, can: (...keys) => canAccess(user, keys) }}>
       {children}
     </AuthContext.Provider>
   )

@@ -30,10 +30,23 @@ function processQueue(error) {
   failedQueue = []
 }
 
+// The super admin suspended this store: sign out and say why.
+function isSuspended(error) {
+  return error?.response?.status === 403 && error.response.data?.code === 'ORG_SUSPENDED'
+}
+function signOutSuspended() {
+  clearTokens()
+  window.location.href = '/login?suspended=1'
+}
+
 api.interceptors.response.use(
   (res) => res,
   async (error) => {
     const original = error.config
+    if (isSuspended(error) && !original.url.startsWith('/auth/login')) {
+      signOutSuspended()
+      return Promise.reject(error)
+    }
     if (error.response?.status === 401 && !original._retry && !original.url.startsWith('/auth/')) {
       if (isRefreshing) {
         return new Promise((resolve, reject) => {
@@ -52,6 +65,7 @@ api.interceptors.response.use(
         return api(original)
       } catch (refreshError) {
         processQueue(refreshError)
+        if (isSuspended(refreshError)) { signOutSuspended(); return Promise.reject(refreshError) }
         clearTokens()
         window.location.href = '/login'
         return Promise.reject(refreshError)
